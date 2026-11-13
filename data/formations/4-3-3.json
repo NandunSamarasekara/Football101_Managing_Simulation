@@ -1,0 +1,16 @@
+{
+  "name": "4-3-3",
+  "roles": [
+    {"id": "gk",  "position": "GK",  "anchor": [0.04, 0.50], "attack_offset": [0.03, 0.00],  "defence_offset": [0.00, 0.00],  "ball_shift": [0.02, 0.06], "press_radius_m": 0,  "max_roam_m": 12},
+    {"id": "lb",  "position": "LB",  "anchor": [0.25, 0.12], "attack_offset": [0.28, -0.02], "defence_offset": [-0.03, 0.06], "ball_shift": [0.20, 0.10], "press_radius_m": 8,  "max_roam_m": 40},
+    {"id": "lcb", "position": "CB",  "anchor": [0.22, 0.37], "attack_offset": [0.10, 0.00],  "defence_offset": [-0.02, 0.00], "ball_shift": [0.12, 0.10], "press_radius_m": 7,  "max_roam_m": 22},
+    {"id": "rcb", "position": "CB",  "anchor": [0.22, 0.63], "attack_offset": [0.10, 0.00],  "defence_offset": [-0.02, 0.00], "ball_shift": [0.12, 0.10], "press_radius_m": 7,  "max_roam_m": 22},
+    {"id": "rb",  "position": "RB",  "anchor": [0.25, 0.88], "attack_offset": [0.28, 0.02],  "defence_offset": [-0.03, -0.06],"ball_shift": [0.20, 0.10], "press_radius_m": 8,  "max_roam_m": 40},
+    {"id": "cdm", "position": "CDM", "anchor": [0.38, 0.50], "attack_offset": [0.08, 0.00],  "defence_offset": [-0.08, 0.00], "ball_shift": [0.15, 0.15], "press_radius_m": 9,  "max_roam_m": 25},
+    {"id": "lcm", "position": "CM",  "anchor": [0.50, 0.30], "attack_offset": [0.18, 0.02],  "defence_offset": [-0.12, 0.06], "ball_shift": [0.25, 0.20], "press_radius_m": 10, "max_roam_m": 35},
+    {"id": "rcm", "position": "CM",  "anchor": [0.50, 0.70], "attack_offset": [0.18, -0.02], "defence_offset": [-0.12, -0.06],"ball_shift": [0.25, 0.20], "press_radius_m": 10, "max_roam_m": 35},
+    {"id": "lw",  "position": "LW",  "anchor": [0.70, 0.12], "attack_offset": [0.20, 0.10],  "defence_offset": [-0.25, 0.00], "ball_shift": [0.25, 0.08], "press_radius_m": 10, "max_roam_m": 40},
+    {"id": "rw",  "position": "RW",  "anchor": [0.70, 0.88], "attack_offset": [0.20, -0.10], "defence_offset": [-0.25, 0.00], "ball_shift": [0.25, 0.08], "press_radius_m": 10, "max_roam_m": 40},
+    {"id": "st",  "position": "ST",  "anchor": [0.78, 0.50], "attack_offset": [0.15, 0.00],  "defence_offset": [-0.20, 0.00], "ball_shift": [0.20, 0.12], "press_radius_m": 9,  "max_roam_m": 35}
+  ]
+}
