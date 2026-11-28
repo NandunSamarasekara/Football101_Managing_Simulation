@@ -64,6 +64,10 @@ LOOSE_BALL_CONTEST_RANDOM_WEIGHT: float = 0.3  # fraction of score from rng in a
 
 # Speed is effective_speed = speed * (energy / 100); minimum to avoid div-by-zero
 MIN_EFFECTIVE_SPEED: float = 0.5            # m/s
+LOOSE_BALL_PICKUP_RADIUS: float = 2.0       # metres; a loose ball in open play is only won by players this close
+LOOSE_BALL_CHASERS_PER_TEAM: int = 2        # nearest N players of each team sprint to a loose ball
+LOOSE_BALL_GK_CHASE_RADIUS: float = 10.0    # the keeper only joins the chase if the ball is this close
+LOOSE_BALL_LOSER_COOLDOWN_TICKS: int = 2    # a player who just lost the ball can't re-collect it straight away
 
 # ---------------------------------------------------------------------------
 # Tactics
@@ -120,21 +124,22 @@ TACKLE_SKILL_WEIGHT: float = 1.00    # weight of (tackling - dribbling)/100 diff
 TACKLE_RANDOM_RANGE: float = 0.30    # uniform random ± half this added to quality
 
 # Foul probabilities
-BASE_FOUL: float = 0.08              # base probability of a foul on tackle
-AGGRESSION_W: float = 0.003          # added per point of tackler aggression
-FAILED_TACKLE_BONUS: float = 0.20    # added foul chance if tackle failed
-BEHIND_TACKLE_BONUS: float = 0.15    # added foul chance if tackle from behind
+BASE_FOUL: float = 0.03              # base probability of a foul on tackle
+AGGRESSION_W: float = 0.002          # added per point of tackler aggression
+FAILED_TACKLE_BONUS: float = 0.08    # added foul chance if tackle failed
+BEHIND_TACKLE_BONUS: float = 0.06    # added foul chance if tackle from behind
 SKILL_W: float = 0.002               # subtracted per point of tackling skill
 MAX_FOUL_CHANCE: float = 0.85        # clamp ceiling for foul probability
 BEHIND_ANGLE_THRESHOLD: float = 0.5  # dot product threshold for behind tackle
 
 # Card weights & scoring opportunity
-CARD_BASE_YELLOW: float = 0.22       # base probability a foul results in yellow
-CARD_BASE_RED: float = 0.03          # base probability a foul results in straight red
+CARD_BASE_YELLOW: float = 0.06       # base probability a foul results in yellow
+CARD_BASE_RED: float = 0.01          # base probability a foul results in straight red
 CARD_AGGRESSION_W: float = 0.002     # added yellow chance per aggression
-CARD_BEHIND_BONUS: float = 0.15      # added card severity if from behind
-GOAL_SCORING_ZONE: float = 22.0      # metres from goal line to count as scoring opportunity
-DOGSO_RED_BONUS: float = 0.60        # denying obvious goal-scoring opportunity bonus to red
+CARD_BEHIND_BONUS: float = 0.08      # added card severity if from behind
+CARD_BEHIND_RED_BONUS: float = 0.02     # added straight-red chance if from behind
+GOAL_SCORING_ZONE: float = 16.0      # metres from goal line to count as scoring opportunity
+DOGSO_RED_BONUS: float = 0.25        # denying obvious goal-scoring opportunity bonus to red
 
 # ---------------------------------------------------------------------------
 # Shooting
@@ -159,6 +164,7 @@ PENALTY_BOX_Y_MAX: float = PENALTY_BOX_Y_MIN + PENALTY_BOX_WIDTH   # 54.16
 PASS_SPEED_MPS: float = 18.0           # ground pass ball speed
 LONG_PASS_SPEED_MPS: float = 24.0     # aerial pass ball speed
 RECEIVER_PROXIMITY_BONUS: float = 3.0 # extra metres of effective reach for intended receiver
+OUT_OF_BOUNDS_MARGIN: float = 8.0     # how far past the lines a pass may land / a carrier may run (metres)
 
 # ---------------------------------------------------------------------------
 # Simulation loop & Match Clock

@@ -111,7 +111,7 @@ def check_foul(
     if dogso:
         red_chance += cfg.DOGSO_RED_BONUS
     if is_behind:
-        red_chance += 0.08
+        red_chance += cfg.CARD_BEHIND_RED_BONUS
 
     yellow_chance = cfg.CARD_BASE_YELLOW + (tackler.aggression * cfg.CARD_AGGRESSION_W)
     if is_behind:

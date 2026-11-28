@@ -178,3 +178,28 @@ class TestMatchClock:
         assert state.half == 2
         assert state.game_phase == GamePhase.KICKOFF
 
+
+
+class TestWhistleWaitsForRestart:
+    @pytest.mark.parametrize("phase", [GamePhase.THROW_IN, GamePhase.FREE_KICK, GamePhase.CORNER, GamePhase.KICKOFF])
+    def test_time_up_during_dead_ball_does_not_raise_and_waits(self, phase):
+        state = make_test_match()
+        state.game_phase = phase
+        state.clock_seconds = cfg.HALF_TIME_SECONDS / cfg.MATCH_SECONDS_PER_TURN_SCALE + 1.0
+        assert update_match_clock(state, 0.5) == []
+        assert state.game_phase == phase and state.half == 1
+
+        state.game_phase = GamePhase.PLAYING          # restart done, play resumes
+        out = update_match_clock(state, 0.5)
+        assert [e.type for e in out] == [EventType.HALF_TIME]
+        assert state.half == 2
+
+    def test_full_time_during_set_piece_waits_then_ends_match(self):
+        state = make_test_match()
+        state.half = 2
+        state.game_phase = GamePhase.FREE_KICK
+        state.clock_seconds = cfg.FULL_TIME_SECONDS / cfg.MATCH_SECONDS_PER_TURN_SCALE + 1.0
+        assert update_match_clock(state, 0.5) == []
+        state.game_phase = GamePhase.PLAYING
+        update_match_clock(state, 0.5)
+        assert state.game_phase == GamePhase.FULL_TIME

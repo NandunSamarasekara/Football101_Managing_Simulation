@@ -9,6 +9,7 @@ from engine.formations import load_formation, place_team
 from engine.match import MatchController
 from engine.models import EventType, GamePhase, Player, Team, Vec2
 from engine.orders import Order, OrderType, TeamOrders
+from engine.physics import shot_distance
 from engine.setpieces import (
     CornerAttackChoice,
     CornerDefendChoice,
@@ -73,7 +74,7 @@ def bot_orders(team: Team, controller: MatchController, rng: random.Random) -> T
         carrier = next(p for p in team.players if p.id == ball.carrier_id)
         is_home = (team.id == controller.state.home_team.id)
         target_goal_x = 105.0 if controller.state.home_attacks_positive_x == is_home else 0.0
-        dist_to_goal = abs(carrier.pos.x - target_goal_x)
+        dist_to_goal = shot_distance(carrier.pos, target_goal_x)
 
         if dist_to_goal <= cfg.SHOOT_MAX_RANGE and rng.random() < 0.65:
             orders.append(Order(player_id=carrier.id, type=OrderType.SHOOT))
