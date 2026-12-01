@@ -40,7 +40,7 @@ from engine.movement import (
     step_toward,
 )
 from engine.orders import Order, OrderType, TeamOrders
-from engine.physics import clamp
+from engine.physics import ball_exit_point, clamp, shot_distance
 from engine.state_machine import advance_phase, get_defending_goal_x, update_match_clock
 
 
@@ -50,6 +50,58 @@ def _get_player_by_id(players: Sequence[Player], player_id: str | None) -> Playe
     for p in players:
         if p.id == player_id:
             return p
+    return None
+
+
+def order_problem(order: Order, team: Team, state: MatchState) -> str | None:
+    """Return why *order* cannot be carried out this turn, or None if it is valid.
+
+    Rules (checked against the state at the start of the turn):
+    - the player must belong to the team giving the order;
+    - pass / dribble / shoot need the player to have the ball; shoot also needs range;
+    - tackle needs an opponent to have the ball (and the tackler not to);
+    - run / dribble need a target position; passes need a target player or position.
+    """
+    player = _get_player_by_id(team.players, order.player_id)
+    if player is None:
+        return "player is not on this team"
+    if player.id in state.red_cards:
+        return "player has been sent off"
+
+    ball = state.ball
+    has_ball = ball.state == BallState.CARRIED and ball.carrier_id == player.id
+    opp_has_ball = False
+    if ball.state == BallState.CARRIED and ball.carrier_id is not None:
+        opp_has_ball = _get_player_by_id(team.players, ball.carrier_id) is None
+
+    t = order.type
+    if t in (OrderType.SHORT_PASS, OrderType.LONG_PASS):
+        if not has_ball:
+            return "player does not have the ball"
+        if order.target_pos is None and order.target_player_id is None:
+            return "pass needs a target player or position"
+        if order.target_player_id is not None and _get_player_by_id(
+            state.home_team.players + state.away_team.players, order.target_player_id
+        ) is None:
+            return "pass target player does not exist"
+    elif t == OrderType.DRIBBLE:
+        if not has_ball:
+            return "player does not have the ball"
+        if order.target_pos is None:
+            return "dribble needs a target position"
+    elif t == OrderType.SHOOT:
+        if not has_ball:
+            return "player does not have the ball"
+        is_home = team.id == state.home_team.id
+        goal_x = get_defending_goal_x(state.away_team.id if is_home else state.home_team.id, state)
+        if shot_distance(player.pos, goal_x) > cfg.SHOOT_MAX_RANGE:
+            return f"too far from goal to shoot (max {cfg.SHOOT_MAX_RANGE:.0f} m)"
+    elif t == OrderType.TACKLE:
+        if not opp_has_ball:
+            return "no opponent has the ball"
+    elif t == OrderType.RUN:
+        if order.target_pos is None:
+            return "run needs a target position"
     return None
 
 
@@ -100,15 +152,22 @@ def simulate_turn(
     home_role_by_id = {r.id: r for r in home_roles}
     away_role_by_id = {r.id: r for r in away_roles}
 
-    # Map orders by player_id
-    order_by_player_id: dict[str, Order] = {}
-    for o in orders_home.orders:
-        order_by_player_id[o.player_id] = o
-    for o in orders_away.orders:
-        order_by_player_id[o.player_id] = o
-
     snapshots: list[TickSnapshot] = []
     event_log: list[Event] = []
+
+    # Validate and map orders by player_id.  Invalid orders are dropped up front (so they can
+    # never fire later in the turn) and reported with an ORDER_REJECTED event.
+    order_by_player_id: dict[str, Order] = {}
+    for team_orders, team_obj in ((orders_home, state.home_team), (orders_away, state.away_team)):
+        for o in team_orders.orders:
+            problem = order_problem(o, team_obj, state)
+            if problem is not None:
+                event_log.append(Event(
+                    type=EventType.ORDER_REJECTED, tick=0, player_ids=[o.player_id],
+                    details={"order": o.type.name, "reason": problem},
+                ))
+            else:
+                order_by_player_id[o.player_id] = o
 
     all_players = state.home_team.players + state.away_team.players
 
@@ -119,6 +178,9 @@ def simulate_turn(
 
     # Pass in-flight start point tracking
     pass_start_pos: Vec2 = state.ball.pos
+
+    # player_id -> last tick on which they may not re-collect a ball they just lost
+    recent_losers: dict[str, int] = {}
 
     for tick in range(cfg.TICKS_PER_TURN):
         if state.game_phase != GamePhase.PLAYING:
@@ -164,6 +226,20 @@ def simulate_turn(
         home_pressers = find_pressers(state.home_team, home_roles, home_tactic_cfg, away_carrier)
         away_pressers = find_pressers(state.away_team, away_roles, away_tactic_cfg, home_carrier)
 
+        # A loose ball is chased by the nearest players of each team.
+        loose_chasers: set[str] = set()
+        if state.ball.state == BallState.LOOSE:
+            for team in (state.home_team, state.away_team):
+                by_dist = sorted(team.players, key=lambda pl: pl.pos.distance_to(state.ball.pos))
+                picked = 0
+                for pl in by_dist:
+                    if pl.position.upper() == "GK" and pl.pos.distance_to(state.ball.pos) > cfg.LOOSE_BALL_GK_CHASE_RADIUS:
+                        continue
+                    loose_chasers.add(pl.id)
+                    picked += 1
+                    if picked >= cfg.LOOSE_BALL_CHASERS_PER_TEAM:
+                        break
+
         # (2) Handle pending carrier orders (passes / shots) before movement
         players_shuffled = list(all_players)
         rng.shuffle(players_shuffled)
@@ -191,7 +267,9 @@ def simulate_turn(
 
                     pass_type_str = "long_pass" if order.type == OrderType.LONG_PASS else "short_pass"
                     landing = resolve_pass_landing(p, target_pos, pass_type_str, def_count, rng)
-                    landing = Vec2(clamp(landing.x, 0.0, cfg.PITCH_WIDTH), clamp(landing.y, 0.0, cfg.PITCH_HEIGHT))
+                    # A wayward pass may land outside the pitch (ball goes out of play).
+                    m = cfg.OUT_OF_BOUNDS_MARGIN
+                    landing = Vec2(clamp(landing.x, -m, cfg.PITCH_WIDTH + m), clamp(landing.y, -m, cfg.PITCH_HEIGHT + m))
 
                     pass_start_pos = p.pos
                     state.ball.state = BallState.IN_FLIGHT
@@ -217,7 +295,7 @@ def simulate_turn(
                     goal_x = get_defending_goal_x(state.away_team.id if is_home else state.home_team.id, state)
                     aim_point = Vec2(goal_x, cfg.GOAL_MOUTH_Y_CENTER)
 
-                    dist_to_goal = p.pos.distance_to(aim_point)
+                    dist_to_goal = shot_distance(p.pos, goal_x)
                     if dist_to_goal <= cfg.SHOOT_MAX_RANGE:
                         accuracy = max(cfg.MIN_PASSING_ACCURACY, p.finishing / 100.0)
                         err_radius = dist_to_goal * (1.0 - accuracy) * 0.35
@@ -330,6 +408,10 @@ def simulate_turn(
                 target = opp_carrier.pos
                 sprinting = True
                 sprinting_players.add(p.id)
+            elif p.id in loose_chasers:
+                target = state.ball.pos
+                sprinting = True
+                sprinting_players.add(p.id)
             elif p.id in pressers and opp_carrier:
                 target = opp_carrier.pos
                 sprinting = True
@@ -356,12 +438,19 @@ def simulate_turn(
             else:
                 p.pos = new_pos
 
-            p.pos = Vec2(clamp(p.pos.x, 0.0, cfg.PITCH_WIDTH), clamp(p.pos.y, 0.0, cfg.PITCH_HEIGHT))
+            if is_dribbler:
+                # The ball carrier may run over a boundary line (ball goes out); the exit is
+                # handled in the boundary check below, which snaps them back onto the line.
+                m = cfg.OUT_OF_BOUNDS_MARGIN
+                p.pos = Vec2(clamp(p.pos.x, -m, cfg.PITCH_WIDTH + m), clamp(p.pos.y, -m, cfg.PITCH_HEIGHT + m))
+            else:
+                p.pos = Vec2(clamp(p.pos.x, 0.0, cfg.PITCH_WIDTH), clamp(p.pos.y, 0.0, cfg.PITCH_HEIGHT))
 
         apply_collision_avoidance(state.home_team.players)
         apply_collision_avoidance(state.away_team.players)
 
         # (4) Update ball
+        prev_ball_pos = state.ball.pos
         if state.ball.state == BallState.CARRIED:
             carrier = _get_player_by_id(all_players, state.ball.carrier_id)
             if carrier:
@@ -395,7 +484,13 @@ def simulate_turn(
                     break
 
             if not intercepted:
-                if dist <= step or dist == 0.0:
+                next_pos = state.ball.target if (dist <= step or dist == 0.0) else (
+                    state.ball.pos + (state.ball.target - state.ball.pos).normalized() * step
+                )
+                if ball_exit_point(state.ball.pos, next_pos) is not None:
+                    # The ball leaves the pitch this tick: nobody can win it; the boundary check handles it.
+                    state.ball.pos = next_pos
+                elif dist <= step or dist == 0.0:
                     state.ball.pos = state.ball.target
                     state.ball.state = BallState.LOOSE
                     state.ball.target = None
@@ -426,6 +521,25 @@ def simulate_turn(
                 else:
                     state.ball.pos = state.ball.pos + (state.ball.target - state.ball.pos).normalized() * step
 
+        # (6) Loose ball in open play: whoever has reached it contests possession
+        if state.ball.state == BallState.LOOSE:
+            nearby = [
+                pl for pl in all_players
+                if pl.pos.distance_to(state.ball.pos) <= cfg.LOOSE_BALL_PICKUP_RADIUS
+                and recent_losers.get(pl.id, -1) < tick
+            ]
+            winner_id = resolve_loose_ball(state.ball, nearby, rng) if nearby else None
+            winner = _get_player_by_id(all_players, winner_id)
+            if winner is not None:
+                state.ball.state = BallState.CARRIED
+                state.ball.carrier_id = winner.id
+                state.ball.pos = winner.pos
+                state.ball.last_touch_team_id = winner.team_id
+                state.ball.intended_receiver_id = None
+                won_evt = Event(type=EventType.BALL_WON, tick=tick, player_ids=[winner.id])
+                tick_events.append(won_evt)
+                event_log.append(won_evt)
+
         # (7) Carrier loss check
         if state.ball.state == BallState.CARRIED and state.ball.carrier_id:
             carrier = _get_player_by_id(all_players, state.ball.carrier_id)
@@ -438,6 +552,7 @@ def simulate_turn(
                 if rng.random() < loss_prob:
                     state.ball.state = BallState.LOOSE
                     state.ball.carrier_id = None
+                    recent_losers[carrier.id] = tick + cfg.LOOSE_BALL_LOSER_COOLDOWN_TICKS
                     cl_evt = Event(type=EventType.CARRY_LOST, tick=tick, player_ids=[carrier.id])
                     tick_events.append(cl_evt)
                     event_log.append(cl_evt)
@@ -465,6 +580,8 @@ def simulate_turn(
 
                     # Check foul
                     def_goal_x = get_defending_goal_x(opp_team.id, state)
+                    # The carrier faces the goal their team attacks, so "from behind" is relative to that.
+                    carrier_attacks_pos_x = (state.home_attacks_positive_x == (carrier.team_id == state.home_team.id))
                     foul_res = events.check_foul(
                         tackler=tackler,
                         ball_carrier=carrier,
@@ -472,6 +589,7 @@ def simulate_turn(
                         tactic=opp_tactic_cfg,
                         location=carrier.pos,
                         rng=rng,
+                        carrier_heading=Vec2(1.0 if carrier_attacks_pos_x else -1.0, 0.0),
                         defending_team=opp_team,
                         goal_line_x=def_goal_x,
                     )
@@ -520,10 +638,11 @@ def simulate_turn(
             break
 
         # (9) Boundary check
-        bx = state.ball.pos.x
-        by = state.ball.pos.y
-        if bx < 0.0 or bx > cfg.PITCH_WIDTH or by < 0.0 or by > cfg.PITCH_HEIGHT:
-            if cfg.GOAL_Y_MIN <= by <= cfg.GOAL_Y_MAX:
+        exit_info = ball_exit_point(prev_ball_pos, state.ball.pos)
+        if exit_info is not None:
+            exit_pos, exit_kind = exit_info
+            bx, by = exit_pos.x, exit_pos.y
+            if exit_kind == "goal_line" and cfg.GOAL_Y_MIN <= by <= cfg.GOAL_Y_MAX:
                 if bx >= cfg.PITCH_WIDTH:
                     scoring_team = state.home_team if state.home_attacks_positive_x else state.away_team
                     conceding_team = state.away_team if scoring_team.id == state.home_team.id else state.home_team
@@ -567,11 +686,15 @@ def simulate_turn(
                     ))
                     break
 
-            # Ball out of bounds
+            # Ball out of bounds: snap the ball onto the line it crossed, and pull anyone
+            # (e.g. a dribbler who ran over the line) back inside the pitch.
+            state.ball.pos = exit_pos
+            for pl in all_players:
+                pl.pos = Vec2(clamp(pl.pos.x, 0.0, cfg.PITCH_WIDTH), clamp(pl.pos.y, 0.0, cfg.PITCH_HEIGHT))
             out_evt = Event(
                 type=EventType.BALL_OUT,
                 tick=tick,
-                details={"last_touch_team_id": state.ball.last_touch_team_id, "pos": state.ball.pos},
+                details={"last_touch_team_id": state.ball.last_touch_team_id, "pos": exit_pos, "kind": exit_kind},
             )
             tick_events.append(out_evt)
             event_log.append(out_evt)

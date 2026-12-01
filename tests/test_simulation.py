@@ -262,3 +262,193 @@ class TestSmokeTest:
                     assert 0.0 <= pos.x <= cfg.PITCH_WIDTH
                     assert 0.0 <= pos.y <= cfg.PITCH_HEIGHT
 
+
+
+# ---------------------------------------------------------------------------
+# Ball out of play
+# ---------------------------------------------------------------------------
+
+def _solo_match(carrier_team: str, pos: Vec2) -> MatchState:
+    """One player per side; the carrier starts with the ball at *pos*, the other is far away."""
+    other = "away" if carrier_team == "home" else "home"
+    carrier = make_player(id="carrier", pos=pos, passing=95, dribbling=80, team_id=carrier_team)
+    bystander = make_player(id="bystander", pos=Vec2(52.5, 34.0), team_id=other)
+    teams = {
+        carrier_team: Team(id=carrier_team, name=carrier_team, players=[carrier]),
+        other: Team(id=other, name=other, players=[bystander]),
+    }
+    ball = Ball(pos=pos, state=BallState.CARRIED, carrier_id="carrier", last_touch_team_id=carrier_team)
+    return MatchState(home_team=teams["home"], away_team=teams["away"], ball=ball)
+
+
+def _orders(team: str, order: Order) -> dict:
+    return {"orders_home" if team == "home" else "orders_away": TeamOrders(orders=[order])}
+
+
+class TestBallOutOfPlay:
+    def test_pass_over_sideline_gives_throw_in_to_other_team(self):
+        match = _solo_match("home", Vec2(30.0, 3.0))
+        order = Order(player_id="carrier", type=OrderType.SHORT_PASS, target_pos=Vec2(30.0, -6.0))
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", order))
+
+        outs = [e for e in res.event_log if e.type == EventType.BALL_OUT]
+        assert len(outs) == 1 and outs[0].details["kind"] == "sideline"
+        assert match.game_phase == GamePhase.THROW_IN
+        assert match.restart_team_id == "away"            # last touch was home
+        assert match.restart_pos.y == 0.0
+        assert 0.0 <= match.restart_pos.x <= cfg.PITCH_WIDTH
+        assert match.ball.target is None and match.ball.intended_receiver_id is None
+
+    def test_pass_over_far_sideline_restarts_on_bottom_line(self):
+        match = _solo_match("away", Vec2(60.0, cfg.PITCH_HEIGHT - 3.0))
+        order = Order(player_id="carrier", type=OrderType.SHORT_PASS, target_pos=Vec2(60.0, cfg.PITCH_HEIGHT + 6.0))
+        simulate_turn(match, rng=random.Random(2), **_orders("away", order))
+
+        assert match.game_phase == GamePhase.THROW_IN
+        assert match.restart_team_id == "home"
+        assert match.restart_pos.y == cfg.PITCH_HEIGHT
+
+    def test_dribble_over_sideline_is_throw_in_and_carrier_snapped_back(self):
+        match = _solo_match("home", Vec2(30.0, 1.0))
+        order = Order(player_id="carrier", type=OrderType.DRIBBLE, target_pos=Vec2(30.0, -5.0))
+        res = simulate_turn(match, rng=random.Random(3), **_orders("home", order))
+
+        assert match.game_phase == GamePhase.THROW_IN
+        assert match.restart_team_id == "away"
+        for snap in res.snapshots:
+            for pos in snap.player_positions.values():
+                assert 0.0 <= pos.x <= cfg.PITCH_WIDTH and 0.0 <= pos.y <= cfg.PITCH_HEIGHT
+
+    def test_attacker_touch_over_goal_line_is_goal_kick(self):
+        match = _solo_match("home", Vec2(100.0, 5.0))      # home attacks +x
+        order = Order(player_id="carrier", type=OrderType.SHORT_PASS, target_pos=Vec2(113.0, 5.0))
+        simulate_turn(match, rng=random.Random(4), **_orders("home", order))
+
+        assert match.game_phase == GamePhase.GOAL_KICK
+        assert match.restart_team_id == "away"
+
+    def test_defender_touch_over_own_goal_line_is_corner(self):
+        match = _solo_match("away", Vec2(100.0, 5.0))      # away defends x=105
+        order = Order(player_id="carrier", type=OrderType.SHORT_PASS, target_pos=Vec2(113.0, 5.0))
+        simulate_turn(match, rng=random.Random(5), **_orders("away", order))
+
+        assert match.game_phase == GamePhase.CORNER
+        assert match.restart_team_id == "home"
+
+    def test_pass_into_goal_mouth_is_still_a_goal(self):
+        match = _solo_match("home", Vec2(95.0, 34.0))
+        order = Order(player_id="carrier", type=OrderType.LONG_PASS, target_pos=Vec2(110.0, 34.0))
+        res = simulate_turn(match, rng=random.Random(6), **_orders("home", order))
+
+        assert any(e.type == EventType.GOAL for e in res.event_log)
+        assert match.score == (1, 0)
+
+
+# ---------------------------------------------------------------------------
+# Loose ball in open play
+# ---------------------------------------------------------------------------
+
+class TestLooseBall:
+    def test_loose_ball_is_chased_and_won(self):
+        """A stationary loose ball with a player nearby ends the turn in someone's possession."""
+        match = _solo_match("home", Vec2(50.0, 34.0))
+        match.ball = Ball(pos=Vec2(58.0, 34.0), state=BallState.LOOSE, carrier_id=None)
+
+        res = simulate_turn(match, rng=random.Random(7))
+
+        won = [e for e in res.event_log if e.type == EventType.BALL_WON]
+        assert won, "nobody picked up the loose ball"
+        # the ball is carried by the winner (unless it was subsequently lost again)
+        assert any(s.carrier_id is not None for s in res.snapshots)
+
+    def test_loose_ball_gets_possessed_in_full_teams(self):
+        """With full teams, a loose ball is picked up within one turn in (almost) every case."""
+        stuck = 0
+        runs = 40
+        for seed in range(runs):
+            match = make_match(ball_pos=Vec2(40.0 + seed % 20, 20.0 + seed % 25))
+            match.ball.state = BallState.LOOSE
+            match.game_phase = GamePhase.PLAYING
+            res = simulate_turn(match, rng=random.Random(seed))
+            if all(s.carrier_id is None for s in res.snapshots):
+                stuck += 1
+        assert stuck <= runs * 0.05, f"{stuck}/{runs} turns left the ball untouched"
+
+    def test_player_who_just_lost_the_ball_cannot_instantly_recollect(self):
+        """recent_losers cooldown: after CARRY_LOST the next BALL_WON is never the same player on the next tick."""
+        for seed in range(200):
+            p1 = make_player(id="dribbler", pos=Vec2(50.0, 34.0), dribbling=1, ball_control=1, team_id="home")
+            p2 = make_player(id="far", pos=Vec2(5.0, 5.0), team_id="away")
+            match = MatchState(
+                home_team=Team(id="home", name="H", players=[p1]),
+                away_team=Team(id="away", name="A", players=[p2]),
+                ball=Ball(pos=p1.pos, state=BallState.CARRIED, carrier_id="dribbler", last_touch_team_id="home"),
+            )
+            res = simulate_turn(match, rng=random.Random(seed))
+            lost_tick = next((e.tick for e in res.event_log if e.type == EventType.CARRY_LOST), None)
+            if lost_tick is None:
+                continue
+            for e in res.event_log:
+                if e.type == EventType.BALL_WON and e.tick > lost_tick:
+                    assert e.tick > lost_tick + cfg.LOOSE_BALL_LOSER_COOLDOWN_TICKS
+
+
+# ---------------------------------------------------------------------------
+# Order validation
+# ---------------------------------------------------------------------------
+
+def _rejections(res):
+    return [e for e in res.event_log if e.type == EventType.ORDER_REJECTED]
+
+
+class TestOrderValidation:
+    def test_shot_from_touchline_is_rejected_with_reason(self):
+        # 25 m from the goal line (x) but on the touchline: ~42 m in 2D -> out of range
+        match = _solo_match("home", Vec2(cfg.PITCH_WIDTH - 25.0, 2.0))
+        order = Order(player_id="carrier", type=OrderType.SHOOT)
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", order))
+
+        rej = _rejections(res)
+        assert len(rej) == 1 and rej[0].details["order"] == "SHOOT"
+        assert "too far" in rej[0].details["reason"]
+        assert not any(e.type == EventType.SHOT for e in res.event_log)
+
+    def test_shot_in_range_is_accepted(self):
+        match = _solo_match("home", Vec2(cfg.PITCH_WIDTH - 15.0, 34.0))
+        order = Order(player_id="carrier", type=OrderType.SHOOT)
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", order))
+        assert not _rejections(res)
+        assert any(e.type == EventType.SHOT for e in res.event_log)
+
+    def test_pass_by_player_without_ball_is_rejected_and_never_fires_later(self):
+        """Stale-order bug: a pass ordered for a non-carrier must not fire if they win the ball mid-turn."""
+        for seed in range(30):
+            holder = make_player(id="holder", pos=Vec2(30.0, 34.0), team_id="home")
+            other = make_player(id="other", pos=Vec2(60.0, 34.0), team_id="home")
+            opp = make_player(id="opp", pos=Vec2(5.0, 5.0), team_id="away")
+            match = MatchState(
+                home_team=Team(id="home", name="H", players=[holder, other]),
+                away_team=Team(id="away", name="A", players=[opp]),
+                ball=Ball(pos=holder.pos, state=BallState.CARRIED, carrier_id="holder", last_touch_team_id="home"),
+            )
+            order = Order(player_id="other", type=OrderType.SHORT_PASS, target_player_id="holder")
+            res = simulate_turn(match, rng=random.Random(seed), **_orders("home", order))
+            assert len(_rejections(res)) == 1
+            assert not any(e.type == EventType.PASS_STARTED for e in res.event_log)
+
+    def test_order_for_other_teams_player_is_rejected(self):
+        match = _solo_match("home", Vec2(50.0, 34.0))
+        order = Order(player_id="bystander", type=OrderType.RUN, target_pos=Vec2(60.0, 34.0))
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", order))   # bystander is on the away team
+        assert any("not on this team" in e.details["reason"] for e in _rejections(res))
+
+    def test_tackle_with_no_opponent_carrier_is_rejected(self):
+        match = _solo_match("home", Vec2(50.0, 34.0))           # home player has the ball
+        order = Order(player_id="carrier", type=OrderType.TACKLE)
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", order))
+        assert any("no opponent has the ball" in e.details["reason"] for e in _rejections(res))
+
+    def test_run_and_dribble_need_targets(self):
+        match = _solo_match("home", Vec2(50.0, 34.0))
+        res = simulate_turn(match, rng=random.Random(1), **_orders("home", Order(player_id="carrier", type=OrderType.DRIBBLE)))
+        assert any("target position" in e.details["reason"] for e in _rejections(res))

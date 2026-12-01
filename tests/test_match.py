@@ -130,3 +130,44 @@ class TestMatchController:
         goal_events = [e for e in log.events if e.type == EventType.GOAL]
         assert len(goal_events) == (log.final_score[0] + log.final_score[1])
 
+
+
+@pytest.mark.parametrize("seed", [31, 38, 54, 57])
+def test_full_bot_match_completes_without_crashing(seed):
+    """Regression: these seeds used to crash (whistle during set piece, or a team reduced to 1 player)."""
+    import random
+    from ui.bot import bot_orders
+    from ui.teams import create_team
+
+    c = MatchController()
+    c.start(create_team("home", "H", "possession"), create_team("away", "A", "high_press"), seed=seed)
+    rng = random.Random(seed + 1)
+    for _ in range(600):
+        if c.state.game_phase == GamePhase.FULL_TIME:
+            break
+        if c.state.game_phase == GamePhase.PLAYING:
+            c.submit_turn(bot_orders(c.state.home_team, c.state, rng), bot_orders(c.state.away_team, c.state, rng))
+        else:
+            c.submit_setpiece()
+    assert c.state.game_phase == GamePhase.FULL_TIME
+
+
+def test_bots_never_issue_orders_the_engine_rejects():
+    import random
+    from ui.bot import bot_orders
+    from ui.teams import create_team
+
+    rejected = []
+    for seed in range(6):
+        c = MatchController()
+        c.start(create_team("home", "H", "possession"), create_team("away", "A", "high_press"), seed=seed)
+        rng = random.Random(seed + 1)
+        for _ in range(400):
+            if c.state.game_phase == GamePhase.FULL_TIME:
+                break
+            if c.state.game_phase == GamePhase.PLAYING:
+                res = c.submit_turn(bot_orders(c.state.home_team, c.state, rng), bot_orders(c.state.away_team, c.state, rng))
+                rejected += [e.details for e in res.event_log if e.type == EventType.ORDER_REJECTED]
+            else:
+                c.submit_setpiece()
+    assert rejected == []

@@ -159,3 +159,15 @@ class TestCardsAndDiscipline:
         assert new_gk is not None
         assert new_gk.id != gk.id
 
+
+
+class TestBehindIsRelativeToAttackingDirection:
+    def test_behind_flips_with_carrier_heading(self):
+        from engine.events import check_is_behind
+        from engine.models import Vec2
+        carrier = Vec2(50.0, 34.0)
+        behind_for_plus_x = Vec2(47.0, 34.0)     # tackler on the -x side
+        assert check_is_behind(behind_for_plus_x, carrier, Vec2(1.0, 0.0)) is True
+        assert check_is_behind(behind_for_plus_x, carrier, Vec2(-1.0, 0.0)) is False  # carrier heading -x faces the tackler
+        behind_for_minus_x = Vec2(53.0, 34.0)
+        assert check_is_behind(behind_for_minus_x, carrier, Vec2(-1.0, 0.0)) is True

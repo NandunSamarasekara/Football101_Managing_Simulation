@@ -189,6 +189,7 @@ class EventType(Enum):
     RED_CARD       = auto()
     HALF_TIME      = auto()
     FULL_TIME      = auto()
+    ORDER_REJECTED = auto()   # a manager order was invalid and ignored (details: order, reason)
 
 
 @dataclass

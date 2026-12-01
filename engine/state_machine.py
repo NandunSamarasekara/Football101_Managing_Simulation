@@ -78,6 +78,12 @@ def _transition_ball_out(state: MatchState, event: Event) -> GamePhase:
     # Determine other team
     other_team_id = state.away_team.id if last_touch_team == state.home_team.id else state.home_team.id
 
+    # The ball is dead: drop any in-flight pass metadata.
+    state.ball.velocity = Vec2(0.0, 0.0)
+    state.ball.target = None
+    state.ball.intended_receiver_id = None
+    state.ball.is_aerial = False
+
     # Sideline exit (Throw-in)
     if by <= 0.0 or by >= cfg.PITCH_HEIGHT:
         state.game_phase = GamePhase.THROW_IN
@@ -238,6 +244,12 @@ def update_match_clock(state: MatchState, dt_real_seconds: float) -> list[Event]
     state.match_minute = int(total_match_seconds / 60.0)
 
     events_out: list[Event] = []
+
+    # The whistle only blows during open play.  If a set piece or kick-off is pending
+    # when the time is up, play on: the half/match ends after the next open-play turn
+    # (stoppage time) instead of illegally interrupting the restart.
+    if state.game_phase != GamePhase.PLAYING:
+        return events_out
 
     if state.half == 1 and total_match_seconds >= cfg.HALF_TIME_SECONDS:
         ht_evt = Event(type=EventType.HALF_TIME, tick=0, details={"minute": state.match_minute})
